@@ -73,6 +73,33 @@ Specialized entry points:
 The compatibility helpers use names such as `imdecode_py`, `cvt_color_py`, and
 `resize_py`. See [the exact Python export table](docs/API_COMPAT_CV2.md).
 
+## Pixel grids and solid colors
+
+`PixelGrid` accepts packed RGB bytes. Batch checks run in parallel outside the Python GIL.
+
+```python
+from trainingsample import PixelGrid
+
+image = image.convert("RGB")
+pixels = image.tobytes()
+solid = PixelGrid.uniform_batch([pixels])[0]
+grid = PixelGrid.analyze(pixels, *image.size, pixel_size=4, measure_cells=True)
+top, left = grid.aligned_crop((5, 7), image.size, (128, 128))
+```
+
+Omit `pixel_size` to infer the spacing of repeated color transitions. Both axes must
+agree. A solid or ambiguous image can have no inferred size. `offset` and
+`crop_shift` give the grid phase and shortest signed correction in row, column
+order. `boundary_fraction` measures the fraction of transitions on the dominant
+phase per axis. The optional `cell_mismatch` measures the fraction of each
+origin-aligned cell that differs from its most common color.
+
+`aligned_crop` snaps a proposed top and left to the nearest legal whole-cell
+crop. It raises `ValueError` on inconsistent edges, ambiguous offsets or an
+impossible fit. Sizes use width, height order. `uniform_color` is the exact RGB
+tuple for solid images. `white_fraction` counts pixels with every channel at
+least 242 and `black_fraction` counts those with every channel at most 13.
+
 ## Rust example
 
 ```rust

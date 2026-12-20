@@ -3,6 +3,7 @@ mod core;
 mod cropping;
 mod loading;
 mod luminance;
+pub mod pixel_grid;
 
 // SIMD optimizations - only when feature is enabled
 #[cfg(feature = "simd")]
@@ -58,6 +59,7 @@ use pyo3::prelude::*;
 #[pymodule(gil_used = true)]
 fn trainingsample(m: &Bound<'_, PyModule>) -> PyResult<()> {
     use crate::python_bindings::*;
+    m.add_class::<pixel_grid::PixelGrid>()?;
 
     // ZERO-COPY UNSAFE OPERATIONS (MAXIMUM PERFORMANCE)
     m.add_function(wrap_pyfunction!(
