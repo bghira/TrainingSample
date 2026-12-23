@@ -48,13 +48,7 @@ build_ffmpeg() {
     mkdir -p "${FFMPEG_BUILD_DIR}"
     cd "${FFMPEG_BUILD_DIR}"
 
-    if [ ! -d "ffmpeg-${FFMPEG_VERSION}" ]; then
-        echo "Downloading FFmpeg ${FFMPEG_VERSION}..."
-        curl -L "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.bz2" \
-            -o "ffmpeg-${FFMPEG_VERSION}.tar.bz2"
-        tar -xjf "ffmpeg-${FFMPEG_VERSION}.tar.bz2"
-    fi
-
+    "${SCRIPT_DIR}/fetch-source.sh" ffmpeg "${FFMPEG_VERSION}"
     cd "ffmpeg-${FFMPEG_VERSION}"
 
     echo "Configuring FFmpeg build..."
@@ -125,13 +119,7 @@ build_ffmpeg
 mkdir -p "${BUILD_DIR}"
 cd "${BUILD_DIR}"
 
-# Download OpenCV source if not already present
-if [ ! -d "opencv-${OPENCV_VERSION}" ]; then
-    echo "Downloading OpenCV ${OPENCV_VERSION}..."
-    curl -L "https://github.com/opencv/opencv/archive/refs/tags/${OPENCV_VERSION}.tar.gz" \
-        -o "opencv-${OPENCV_VERSION}.tar.gz"
-    tar -xzf "opencv-${OPENCV_VERSION}.tar.gz"
-fi
+"${SCRIPT_DIR}/fetch-source.sh" opencv "${OPENCV_VERSION}"
 
 # Configure CMake build
 echo "Configuring CMake build..."
