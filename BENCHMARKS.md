@@ -121,6 +121,12 @@ The performance file contains both benchmarks and assertions.
 Single-run `time.perf_counter` output is diagnostic. It is not a stable result
 across hosts or OpenCV builds.
 
+The crop scaling check compares one batch of 16 images with 16 individual
+calls on the same inputs. Both paths keep all 16 outputs alive for each pass
+and verify the pixels against NumPy before timing. The test alternates the
+order over seven rounds of 32 passes and requires the median batch time to
+stay below 1.5 times the median time for the individual calls combined.
+
 The large-image luminance scaling check uses deterministic inputs and validates
 results against NumPy. It compares medians from seven interleaved timing rounds,
 with five calls per batch size in each round. Its CI guard allows up to twice

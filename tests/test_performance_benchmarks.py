@@ -78,24 +78,42 @@ class TestBasicPerformance:
         """Test that crop performance scales reasonably with batch size."""
         images = performance_test_images["small_batch"]
 
-        # Single image
-        start = time.perf_counter()
-        tsr.batch_crop_images([images[0]], [(50, 50, 100, 100)])
-        single_time = time.perf_counter() - start
-
-        # Full batch (16 images)
         crop_boxes = [(50, 50, 100, 100)] * len(images)
-        start = time.perf_counter()
-        tsr.batch_crop_images(images, crop_boxes)
-        batch_time = time.perf_counter() - start
+        singles = [([image], [box]) for image, box in zip(images, crop_boxes)]
 
-        # Batch should be more efficient than linear scaling
-        linear_expectation = single_time * len(images)
+        # Both paths read the same images and retain all 16 outputs per pass.
+        def crop_individually():
+            return [tsr.batch_crop_images(img, box)[0] for img, box in singles]
+
+        def crop_batch():
+            return tsr.batch_crop_images(images, crop_boxes)
+
+        # Warm both paths and verify the work before timing it.
+        for crop in (crop_individually, crop_batch):
+            for image, result in zip(images, crop(), strict=True):
+                np.testing.assert_array_equal(result, image[50:150, 50:150])
+
+        # A single crop takes microseconds. Alternate measurement order and
+        # use medians so an isolated scheduling pause cannot dominate the ratio.
+        samples = {crop_individually: [], crop_batch: []}
+        iterations = 32
+        for index in range(7):
+            order = samples if index % 2 == 0 else reversed(samples)
+            for crop in order:
+                start = time.perf_counter()
+                for _ in range(iterations):
+                    crop()
+                samples[crop].append((time.perf_counter() - start) / iterations)
+
+        linear_expectation = statistics.median(samples[crop_individually])
+        batch_time = statistics.median(samples[crop_batch])
         eff_ratio = batch_time / linear_expectation
 
-        assert (
-            eff_ratio < 1.5
-        ), f"Batch processing should be reasonably efficient, got ratio: {eff_ratio}"
+        assert eff_ratio < 1.5, (
+            f"Crop scaling ratio {eff_ratio:.3f} exceeds the limit of 1.5 "
+            f"(batch {batch_time * 1e6:.1f} µs, individual calls "
+            f"{linear_expectation * 1e6:.1f} µs)"
+        )
         assert (
             batch_time < 5.0
         ), f"Batch processing should complete reasonably, took: {batch_time:.3f}s"
