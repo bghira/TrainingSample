@@ -133,6 +133,61 @@ with five calls per batch size in each round. Its CI guard allows up to twice
 the per-image cost as batches grow; it does not require a parallel speedup on
 shared runners or across CPU cache sizes.
 
+## CPU tuning on Xeon, Ryzen and M3 Max, 2026-12-24
+
+Each cell gives the **baseline → tuned median in µs** per Python call,
+including output allocation. The baseline was TrainingSample 0.5.1 at
+`0dc5d29`. The tuned build combined three changes to
+[alpha conversion and luminance](https://github.com/bghira/TrainingSample/commit/0b01d4cbbfb05120c0010646beae0889221d88f3),
+[pixel grid analysis](https://github.com/bghira/TrainingSample/commit/db1eaf514589736ad97f340019704d5f6a84afdf) and
+[image loading and resizing](https://github.com/bghira/TrainingSample/commit/e37d7a756d6537a00649fa2f78560a8be2c2c88d).
+
+On four physical cores the tuned Ryzen took 121 µs for resize
+then luminance, compared with 621 µs on the Xeon. Their respective gains
+over the baseline on the same host were 2.06× and 1.40×.
+
+| Operation | Xeon E5-2680 v4 | Ryzen 9 9900X | Apple M3 Max |
+|---|---:|---:|---:|
+| RGB → RGBA | 1744.57 → 182.87 | 383.08 → 31.97 | 183.17 → 180.90 |
+| RGBA → RGB | 1015.39 → 150.35 | 238.17 → 32.83 | 146.32 → 139.49 |
+| Mixed batch luminance | 572.73 → 141.65 | 246.87 → 31.85 | 86.30 → 47.42 |
+| Mixed batch resize | 738.74 → 568.43 | 189.97 → 106.38 | 341.47 → 159.18 |
+| Resize then luminance | 868.33 → 620.87 | 248.36 → 120.73 | 358.18 → 168.15 |
+| Video resize to half size | 910.15 → 537.70 | 222.02 → 115.66 | 202.99 → 59.68 |
+| Crop | 15.96 → 15.80 | 2.85 → 2.85 | 4.41 → 4.43 |
+| 16 images, 512² → 224² | 3761.71 → 1811.30 | 928.69 → 340.75 | 1891.50 → 400.39 |
+| 1024² grid, 8×8 cells with mismatch scores | 4521.39 → 393.23 | 1146.31 → 116.69 | 1807.96 → 217.67 |
+| 512² noisy grid, 4×4 cells with mismatch scores | 1276.90 → 797.80 | 337.69 → 216.58 | 634.94 → 451.26 |
+| Read one cached 256 KiB file | 97.07 → 52.00 | 20.97 → 9.37 | 30.39 → 15.92 |
+
+Both Ubuntu 24.04 hosts used the same pair of Linux binaries, verified by
+SHA-256, with CPU affinity limited to four distinct cores and four Rayon
+workers. Both Linux builds omitted the trailing `AlgorithmHint` argument
+for compatibility with dynamically linked OpenCV 4.6. The M3 Max used
+macOS 15.7.7, static OpenCV 4.11 and default thread scheduling. Compare
+before and after within each column, since the Mac had a different thread
+budget and OpenCV build. All builds used Rust 1.89 release mode with SIMD,
+OpenCV and Python bindings, CPython 3.12 and NumPy 2.5.5.
+
+The paired harness checked matching outputs before timing. It rotated call
+order over 15 rounds after four warmup calls, with ten calls per round for
+the main cases, 100 for crop and three for the 16-image batch. Grid and
+cached read cases used 13 alternating rounds. These measurements cover
+warm workloads on individual hosts.
+
+The CSVs contain [36 cases on all three hosts](docs/benchmarks/cpu-2026-12-24/comparison.csv)
+and [34 additional M3 Max cases](docs/benchmarks/cpu-2026-12-24/m3-additional.csv).
+Speedup divides the baseline time by the tuned time on the same host.
+Reference times use Python OpenCV 5.1 or NumPy for crop. The last column
+in the shared results divides the tuned Xeon time by the tuned Ryzen time.
+
+**Limits.** Reading one cached 1 KiB file and analyzing a 1×47 grid took
+up to 2.08 µs and 0.99 µs longer, respectively. Repeating one 224² image
+on M3 showed slower Canny and HSV conversions. A separate control with 24
+different images and six fresh processes per build put each within 1.3%
+of baseline. The tuned Ryzen still took about 32–33 µs for alpha conversion
+in either direction, versus about 23 µs for the Python OpenCV 5.1 wheel.
+
 ## Apple M3 Max measurements, 2026-11-21
 
 TSR 0.4.0 from `86fe3a4` supplied the baseline. The working-tree build changed
