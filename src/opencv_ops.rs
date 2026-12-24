@@ -40,19 +40,43 @@ impl OpenCVBatchProcessor {
         target_sizes: &[(u32, u32)], // (width, height)
         interpolation: i32,
     ) -> Result<Vec<Array3<u8>>> {
+        use rayon::prelude::*;
+
         if images.len() != target_sizes.len() {
             anyhow::bail!("Number of images and target sizes must match");
         }
 
-        let results: Vec<_> = images
-            .iter()
-            .zip(target_sizes.iter())
-            .map(|(image, &(target_width, target_height))| {
-                self.resize_single_opencv(image, target_width, target_height, interpolation)
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let resize_one = |(image, &(width, height))| {
+            self.resize_single_opencv(image, width, height, interpolation)
+        };
+        if Self::parallelize_resize(images, target_sizes) {
+            images
+                .par_iter()
+                .zip(target_sizes)
+                .map(resize_one)
+                .collect()
+        } else {
+            images.iter().zip(target_sizes).map(resize_one).collect()
+        }
+    }
 
-        Ok(results)
+    fn parallelize_resize(images: &[ArrayView3<u8>], target_sizes: &[(u32, u32)]) -> bool {
+        // Let OpenCV parallelize large outputs internally. Smaller resizes
+        // benefit from working across images once scheduling costs amortize.
+        const MAX_IMAGE_PIXELS: u64 = 256 * 256;
+        const MIN_BATCH_PIXELS: u64 = 2 * MAX_IMAGE_PIXELS;
+        let mut pixels = 0u64;
+        for (image, &(width, height)) in images.iter().zip(target_sizes) {
+            let area = u64::from(width) * u64::from(height);
+            if area > MAX_IMAGE_PIXELS {
+                return false;
+            }
+            // Same-size copies do not incur interpolation work.
+            if image.dim() != (height as usize, width as usize, 3) {
+                pixels = pixels.saturating_add(area);
+            }
+        }
+        pixels >= MIN_BATCH_PIXELS && rayon::current_num_threads() > 1
     }
 
     /// Batch video resize using OpenCV
@@ -86,12 +110,34 @@ impl OpenCVBatchProcessor {
             let output = video_result
                 .as_slice_mut()
                 .ok_or_else(|| anyhow::anyhow!("Output video is not contiguous"))?;
-            let output_frame_len = (target_height as usize)
+            // At exactly half scale INTER_LINEAR samples aligned 2x2 blocks.
+            // No block crosses a frame boundary, so OpenCV can schedule all
+            // rows in one call. Bound the stacked dimensions by its i32 limits.
+            let (video, src_height, dst_height) = if frames > 1
+                && dst_height > 0
+                && dst_width > 0
+                && dst_height.checked_mul(2) == Some(src_height)
+                && dst_width.checked_mul(2) == Some(src_width)
+                && video.is_standard_layout()
+                && video.len() <= i32::MAX as usize
+            {
+                let rows = src_height as usize * frames;
+                (
+                    video
+                        .view()
+                        .into_shape_with_order((1, rows, src_width as usize, channels))?,
+                    rows as i32,
+                    (rows / 2) as i32,
+                )
+            } else {
+                (video.view(), src_height, dst_height)
+            };
+            let output_frame_len = (dst_height as usize)
                 .checked_mul(target_width as usize)
                 .and_then(|pixels| pixels.checked_mul(channels))
                 .ok_or_else(|| anyhow::anyhow!("Target video dimensions are too large"))?;
 
-            for frame_idx in 0..frames {
+            for frame_idx in 0..video.dim().0 {
                 let frame = video.index_axis(ndarray::Axis(0), frame_idx);
                 let input = frame
                     .as_slice()
@@ -183,6 +229,11 @@ impl OpenCVBatchProcessor {
         })?;
         let dst_width = i32::try_from(target_width)
             .map_err(|_| anyhow::anyhow!("Target width {} exceeds OpenCV's limit", target_width))?;
+
+        if !data_slice.is_empty() && src_width == dst_width && src_height == dst_height {
+            // Match OpenCV's same-size copy without allocating a zeroed buffer.
+            return Ok(image.to_owned());
+        }
 
         // OpenCV only needs lightweight Mat headers here. Point them at the
         // ndarray storage so resize can read the input and write the final
