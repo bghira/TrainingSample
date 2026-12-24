@@ -12,6 +12,9 @@ mod luminance_simd;
 #[cfg(feature = "simd")]
 mod format_conversion_simd;
 
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+mod x86_pixels;
+
 // OpenCV integration for performance parity
 mod opencv_ops;
 

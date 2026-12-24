@@ -28,8 +28,27 @@ pub(crate) fn batch_luminance(images: &[ArrayView3<u8>]) -> Vec<f64> {
         total.saturating_add(image.dim().0.saturating_mul(image.dim().1))
     });
     // Small batches finish faster than the cost of scheduling Rayon workers.
-    // Keep large batches parallel and leave individual kernels single-threaded.
-    if images.len() > 1 && pixels > 1024 * 1024 {
+    let parallel = images.len() > 1 && pixels > 1024 * 1024;
+    // Rayon cannot split the largest image. On NEON the remaining work in
+    // a skewed batch can cost less than scheduling the other images.
+    // Strided inputs take the slower scalar path and still benefit from Rayon.
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    let parallel = if parallel
+        && std::arch::is_aarch64_feature_detected!("neon")
+        && images
+            .iter()
+            .all(|img| matches!(img.dim().2, 3 | 4) && img.is_standard_layout())
+    {
+        let largest = images
+            .iter()
+            .map(|img| img.dim().0 * img.dim().1)
+            .max()
+            .unwrap_or(0);
+        pixels.saturating_sub(largest) >= 512 * 1024
+    } else {
+        parallel
+    };
+    if parallel {
         images
             .par_iter()
             .map(calculate_luminance_array_sequential)
@@ -68,6 +87,11 @@ fn sum_channels(data: &[u8], channels: usize) -> [u64; 3] {
     if matches!(channels, 3 | 4) && std::arch::is_aarch64_feature_detected!("neon") {
         // Every load is bounded by an exact chunk of interleaved pixels.
         return unsafe { sum_channels_neon(data, channels) };
+    }
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if matches!(channels, 3 | 4) && std::is_x86_feature_detected!("avx2") {
+        // AVX2 was detected above. Full loads use exact chunks only.
+        return unsafe { crate::x86_pixels::sum_channels(data, channels) };
     }
     // Fixed chunk sizes allow the compiler to vectorize RGB and RGBA separately.
     match channels {
