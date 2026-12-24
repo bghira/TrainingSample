@@ -29,11 +29,11 @@ pub mod imdecode {
 
         match flags {
             ImreadFlags::ImreadGrayscale => {
-                let gray_img = img.to_luma8();
+                let gray_img = img.into_luma8();
                 luma8_to_rgb_ndarray(gray_img)
             }
             ImreadFlags::ImreadColor => {
-                let rgb_img = img.to_rgb8();
+                let rgb_img = img.into_rgb8();
                 let (width, height) = rgb_img.dimensions();
                 Array3::from_shape_vec((height as usize, width as usize, 3), rgb_img.into_raw())
                     .map_err(|e| anyhow::anyhow!("Failed to reshape RGB image: {}", e))
@@ -129,13 +129,13 @@ pub mod imdecode {
     fn dynamic_image_to_ndarray(img: DynamicImage) -> Result<Array3<u8>> {
         match img.color().channel_count() {
             1 => {
-                let gray_img = img.to_luma8();
+                let gray_img = img.into_luma8();
                 let (width, height) = gray_img.dimensions();
                 Array3::from_shape_vec((height as usize, width as usize, 1), gray_img.into_raw())
                     .map_err(|e| anyhow::anyhow!("Failed to reshape grayscale image: {}", e))
             }
             2 => {
-                let gray_alpha_img = img.to_luma_alpha8();
+                let gray_alpha_img = img.into_luma_alpha8();
                 let (width, height) = gray_alpha_img.dimensions();
                 Array3::from_shape_vec(
                     (height as usize, width as usize, 2),
@@ -144,13 +144,13 @@ pub mod imdecode {
                 .map_err(|e| anyhow::anyhow!("Failed to reshape grayscale+alpha image: {}", e))
             }
             3 => {
-                let rgb_img = img.to_rgb8();
+                let rgb_img = img.into_rgb8();
                 let (width, height) = rgb_img.dimensions();
                 Array3::from_shape_vec((height as usize, width as usize, 3), rgb_img.into_raw())
                     .map_err(|e| anyhow::anyhow!("Failed to reshape RGB image: {}", e))
             }
             4 => {
-                let rgba_img = img.to_rgba8();
+                let rgba_img = img.into_rgba8();
                 let (width, height) = rgba_img.dimensions();
                 Array3::from_shape_vec((height as usize, width as usize, 4), rgba_img.into_raw())
                     .map_err(|e| anyhow::anyhow!("Failed to reshape RGBA image: {}", e))
@@ -724,7 +724,7 @@ pub mod imgproc {
         dsize: (u32, u32),
         interpolation: ResizeInterpolation,
     ) -> Result<Array3<u8>> {
-        use image::{DynamicImage, ImageBuffer, Rgb};
+        use image::{DynamicImage, ImageBuffer};
 
         let (height, width, channels) = src.dim();
         if channels != 3 {
@@ -735,15 +735,12 @@ pub mod imgproc {
             anyhow::bail!("Resize dimensions must be greater than zero");
         }
 
-        // Convert to image crate format
-        let mut img_buffer = ImageBuffer::new(width as u32, height as u32);
-        for y in 0..height {
-            for x in 0..width {
-                let pixel = Rgb([src[[y, x, 0]], src[[y, x, 1]], src[[y, x, 2]]]);
-                img_buffer.put_pixel(x as u32, y as u32, pixel);
-            }
-        }
-
+        let data = match src.as_slice() {
+            Some(bytes) => bytes.to_vec(),
+            None => src.iter().copied().collect(),
+        };
+        let img_buffer = ImageBuffer::from_raw(width.try_into()?, height.try_into()?, data)
+            .ok_or_else(|| anyhow::anyhow!("Failed to create RGB image"))?;
         let dynamic_img = DynamicImage::ImageRgb8(img_buffer);
 
         // Resize based on interpolation method
@@ -762,21 +759,10 @@ pub mod imgproc {
             }
         };
 
-        let rgb_img = resized.to_rgb8();
-        let (new_width, new_height) = rgb_img.dimensions();
-
-        // Convert back to Array3<u8>
-        let mut result = Array3::<u8>::zeros((new_height as usize, new_width as usize, 3));
-        for y in 0..new_height {
-            for x in 0..new_width {
-                let pixel = rgb_img.get_pixel(x, y);
-                result[[y as usize, x as usize, 0]] = pixel[0];
-                result[[y as usize, x as usize, 1]] = pixel[1];
-                result[[y as usize, x as usize, 2]] = pixel[2];
-            }
-        }
-
-        Ok(result)
+        Ok(Array3::from_shape_vec(
+            (dsize.1 as usize, dsize.0 as usize, 3),
+            resized.into_rgb8().into_raw(),
+        )?)
     }
 
     /// Resize interpolation methods
