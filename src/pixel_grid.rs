@@ -28,6 +28,57 @@ fn validate(rgb: &[u8], width: usize, height: usize) -> Result<(), &'static str>
     Ok(())
 }
 
+// Compare all three channels without short-circuiting so LLVM can vectorize rows.
+fn differs([r, g, b]: [u8; 3], [r0, g0, b0]: [u8; 3]) -> bool {
+    (r != r0) | (g != g0) | (b != b0)
+}
+
+fn count_row(
+    pixels: &[[u8; 3]],
+    above: &[[u8; 3]],
+    cols: &mut [usize],
+    repeats: usize,
+) -> (usize, usize, usize) {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if std::is_x86_feature_detected!("avx2") {
+        // Runtime dispatch enables LLVM to vectorize both loops with AVX2.
+        return unsafe { count_row_avx2(pixels, above, cols, repeats) };
+    }
+    count_edges(pixels, above, cols, repeats)
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn count_row_avx2(
+    pixels: &[[u8; 3]],
+    above: &[[u8; 3]],
+    cols: &mut [usize],
+    repeats: usize,
+) -> (usize, usize, usize) {
+    count_edges(pixels, above, cols, repeats)
+}
+
+#[inline(always)]
+fn count_edges(
+    pixels: &[[u8; 3]],
+    above: &[[u8; 3]],
+    cols: &mut [usize],
+    repeats: usize,
+) -> (usize, usize, usize) {
+    let (mut light, mut dark) = (0, 0);
+    let mut changes = 0;
+    for (&pixel, &prev) in pixels.iter().zip(above) {
+        changes += usize::from(differs(pixel, prev));
+        let [r, g, b] = pixel;
+        light += usize::from(r.min(g).min(b) >= 242);
+        dark += usize::from(r.max(g).max(b) <= 13);
+    }
+    for ((&pixel, &left), count) in pixels[1..].iter().zip(pixels).zip(&mut cols[1..]) {
+        *count += usize::from(differs(pixel, left)) * repeats;
+    }
+    (changes, light, dark)
+}
+
 fn spacing(edges: &[usize]) -> Option<usize> {
     let mut seams = edges
         .iter()
@@ -128,18 +179,23 @@ impl PixelGrid {
         let mut rows = vec![0usize; height];
         let mut cols = vec![0usize; width];
         let (mut white, mut black) = (0usize, 0usize);
-        for (y, line) in rgb.chunks_exact(width * 3).enumerate() {
-            for (x, pixel) in line.chunks_exact(3).enumerate() {
-                let i = (y * width + x) * 3;
-                if x > 0 && &rgb[i - 3..i] != pixel {
-                    cols[x] += 1;
-                }
-                if y > 0 && &rgb[i - width * 3..i - width * 3 + 3] != pixel {
-                    rows[y] += 1;
-                }
-                white += usize::from(pixel.iter().all(|&v| v >= 242));
-                black += usize::from(pixel.iter().all(|&v| v <= 13));
+        // Consecutive identical rows share horizontal edges and color counts.
+        // Only the first row in a run can differ vertically from its predecessor.
+        let stride = width * 3;
+        let mut lines = rgb.chunks_exact(stride).enumerate().peekable();
+        // The first row has no vertical edge.
+        let mut above = rgb[..stride].as_chunks::<3>().0;
+        while let Some((y, line)) = lines.next() {
+            let mut repeats = 1;
+            while lines.next_if(|&(_, next)| line == next).is_some() {
+                repeats += 1;
             }
+            let (pixels, _) = line.as_chunks::<3>();
+            let (changes, light, dark) = count_row(pixels, above, &mut cols, repeats);
+            rows[y] = changes;
+            white += light * repeats;
+            black += dark * repeats;
+            above = pixels;
         }
         let uniform_color =
             (rows.iter().chain(&cols).all(|&n| n == 0)).then_some((rgb[0], rgb[1], rgb[2]));
@@ -158,9 +214,20 @@ impl PixelGrid {
             uniform_color,
             white_fraction: white as f64 / count,
             black_fraction: black as f64 / count,
-            cell_mismatch: pixel_size
-                .filter(|_| measure_cells)
-                .map(|p| mismatches(rgb, width, height, p)),
+            cell_mismatch: pixel_size.filter(|_| measure_cells).map(|p| {
+                // When changes occur only on the origin-aligned grid, every
+                // pixel within each cell has the same value.
+                let aligned = |edges: &[usize]| {
+                    edges
+                        .chunks(p)
+                        .all(|chunk| chunk[1..].iter().all(|&v| v == 0))
+                };
+                if aligned(&rows) && aligned(&cols) {
+                    Array2::zeros((height / p, width / p))
+                } else {
+                    mismatches(rgb, width, height, p)
+                }
+            }),
         })
     }
 
@@ -326,6 +393,32 @@ mod tests {
         .unwrap();
         assert_eq!((grid.white_fraction, grid.black_fraction), (0.25, 0.25));
         assert_eq!(grid.cell_mismatch.unwrap()[[0, 0]], 0.75);
+    }
+
+    #[test]
+    fn repeated_rows_preserve_edge_weights_and_partial_cells() {
+        let dark = [13, 0, 12];
+        let light = [242, 243, 255];
+        let neutral = [242, 241, 255];
+        let a = [dark, dark, light, light, light];
+        let b = [dark, neutral, neutral, neutral, neutral];
+        let rgb = [a, a, a, b, b, [dark; 5]];
+        let grid =
+            PixelGrid::analyze_rgb(rgb.as_flattened().as_flattened(), 5, 6, Some(2), true).unwrap();
+
+        assert_eq!(grid.black_fraction, 13. / 30.);
+        assert_eq!(grid.white_fraction, 9. / 30.);
+        assert_eq!(grid.offset, (Some(1), Some(0)));
+        assert_eq!(grid.boundary_fraction, (Some(1.), Some(3. / 5.)));
+        assert_eq!(
+            grid.cell_mismatch.unwrap(),
+            ndarray::array![[0., 0.], [0.25, 0.5], [0.25, 0.5]]
+        );
+
+        let rgb = [a, a, [dark; 5], [dark; 5], a];
+        let aligned =
+            PixelGrid::analyze_rgb(rgb.as_flattened().as_flattened(), 5, 5, Some(2), true).unwrap();
+        assert_eq!(aligned.cell_mismatch.unwrap(), Array2::<f32>::zeros((2, 2)));
     }
 
     #[test]
