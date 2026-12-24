@@ -30,8 +30,8 @@ impl LuminanceMetrics {
     }
 }
 
-/// Select the shared exact kernel. It dispatches to NEON for contiguous RGB/RGBA
-/// on supported ARM CPUs, and uses compiler-vectorizable integer sums elsewhere.
+/// Select the shared exact kernel. Contiguous RGB/RGBA uses NEON or AVX2
+/// where available and portable integer sums elsewhere.
 /// A single kernel keeps channel handling and empty-input behavior consistent.
 pub fn detect_optimal_luminance_impl() -> fn(&ArrayView3<u8>) -> (f64, LuminanceMetrics) {
     calculate_luminance_optimized_sequential
@@ -81,6 +81,17 @@ fn implementation_details(_image: &ArrayView3<u8>) -> (usize, &'static str) {
         && std::arch::is_aarch64_feature_detected!("neon")
     {
         return (16, "neon_integer_sums");
+    }
+    #[cfg(target_arch = "x86_64")]
+    if !_image.is_empty()
+        && matches!(_image.dim().2, 3 | 4)
+        && _image.as_slice().is_some()
+        && std::is_x86_feature_detected!("avx2")
+    {
+        return (
+            if _image.dim().2 == 3 { 32 } else { 8 },
+            "avx2_integer_sums",
+        );
     }
     (1, "integer_channel_sums")
 }

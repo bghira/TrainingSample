@@ -52,13 +52,8 @@ pub fn rgb_to_rgba_simd(
 
     let total_pixels = height * width;
     let image = image.as_standard_layout();
-    // Fixed-size pixel arrays let LLVM vectorize a single pass over the image.
-    let mut rgba_pixels = vec![[0; 4]; total_pixels];
     let (rgb_pixels, _) = image.as_slice().unwrap().as_chunks::<3>();
-    for (&[r, g, b], dst) in rgb_pixels.iter().zip(&mut rgba_pixels) {
-        *dst = [r, g, b, alpha_value];
-    }
-    let rgba_data = rgba_pixels.into_flattened();
+    let rgba_data = add_alpha(rgb_pixels, alpha_value);
 
     let elapsed = start.elapsed().as_nanos() as u64;
     let metrics = FormatConversionMetrics::new(
@@ -85,12 +80,8 @@ pub fn rgba_to_rgb_simd(
         panic!("RGBA data size mismatch");
     }
 
-    let mut rgb_pixels = vec![[0; 3]; total_pixels];
     let (rgba_pixels, _) = rgba_data.as_chunks::<4>();
-    for (&[r, g, b, _], dst) in rgba_pixels.iter().zip(&mut rgb_pixels) {
-        *dst = [r, g, b];
-    }
-    let rgb_data = rgb_pixels.into_flattened();
+    let rgb_data = remove_alpha(rgba_pixels);
 
     let elapsed = start.elapsed().as_nanos() as u64;
     let metrics = FormatConversionMetrics::new(
@@ -101,6 +92,33 @@ pub fn rgba_to_rgb_simd(
     );
 
     (rgb_data, metrics)
+}
+
+fn add_alpha(rgb_pixels: &[[u8; 3]], alpha_value: u8) -> Vec<u8> {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("ssse3") {
+        // SSSE3 is available and the input contains only complete pixels.
+        return unsafe { crate::x86_pixels::add_alpha(rgb_pixels, alpha_value) };
+    }
+    // Fixed-size pixel arrays let LLVM vectorize a single pass over the image.
+    let mut rgba_pixels = vec![[0; 4]; rgb_pixels.len()];
+    for (&[r, g, b], dst) in rgb_pixels.iter().zip(&mut rgba_pixels) {
+        *dst = [r, g, b, alpha_value];
+    }
+    rgba_pixels.into_flattened()
+}
+
+fn remove_alpha(rgba_pixels: &[[u8; 4]]) -> Vec<u8> {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("ssse3") {
+        // SSSE3 is available and the input contains only complete pixels.
+        return unsafe { crate::x86_pixels::remove_alpha(rgba_pixels) };
+    }
+    let mut rgb_pixels = vec![[0; 3]; rgba_pixels.len()];
+    for (&[r, g, b, _], dst) in rgba_pixels.iter().zip(&mut rgb_pixels) {
+        *dst = [r, g, b];
+    }
+    rgb_pixels.into_flattened()
 }
 
 /// Scalar fallback implementations
