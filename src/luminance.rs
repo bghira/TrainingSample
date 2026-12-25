@@ -44,7 +44,10 @@ pub(crate) fn batch_luminance(images: &[ArrayView3<u8>]) -> Vec<f64> {
             .map(|img| img.dim().0 * img.dim().1)
             .max()
             .unwrap_or(0);
+        // On GB10 the sequential NEON kernel stays competitive through
+        // eight 1024² images. Larger batches still benefit from Rayon.
         pixels.saturating_sub(largest) >= 512 * 1024
+            && (pixels > 8 * 1024 * 1024 || !crate::arm_batch::has_mixed_cores())
     } else {
         parallel
     };

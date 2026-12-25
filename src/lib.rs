@@ -5,6 +5,13 @@ mod loading;
 mod luminance;
 pub mod pixel_grid;
 
+#[cfg(any(
+    feature = "opencv",
+    all(feature = "simd", target_arch = "aarch64"),
+    test
+))]
+mod arm_batch;
+
 // SIMD optimizations - only when feature is enabled
 #[cfg(feature = "simd")]
 mod luminance_simd;

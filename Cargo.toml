@@ -47,3 +47,6 @@ codegen-units = 1
 lto = true
 opt-level = 3
 panic = "abort"
+
+[target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
+rustix = { version = "1", features = ["thread"] }
