@@ -49,7 +49,7 @@ impl OpenCVBatchProcessor {
         let resize_one = |(image, &(width, height))| {
             self.resize_single_opencv(image, width, height, interpolation)
         };
-        if Self::parallelize_resize(images, target_sizes) {
+        if Self::parallelize_resize(images, target_sizes, interpolation) {
             images
                 .par_iter()
                 .zip(target_sizes)
@@ -60,7 +60,11 @@ impl OpenCVBatchProcessor {
         }
     }
 
-    fn parallelize_resize(images: &[ArrayView3<u8>], target_sizes: &[(u32, u32)]) -> bool {
+    fn parallelize_resize(
+        images: &[ArrayView3<u8>],
+        target_sizes: &[(u32, u32)],
+        interpolation: i32,
+    ) -> bool {
         // Let OpenCV parallelize large outputs internally. Smaller resizes
         // benefit from working across images once scheduling costs amortize.
         const MAX_IMAGE_PIXELS: u64 = 256 * 256;
@@ -76,7 +80,18 @@ impl OpenCVBatchProcessor {
                 pixels = pixels.saturating_add(area);
             }
         }
-        pixels >= MIN_BATCH_PIXELS && rayon::current_num_threads() > 1
+        if pixels < MIN_BATCH_PIXELS {
+            return false;
+        }
+        // On mixed ARM cores a short linear resize can finish before Rayon
+        // wakes workers on both clusters. Lanczos is more expensive per pixel.
+        if interpolation == INTER_LINEAR
+            && pixels <= 4 * MAX_IMAGE_PIXELS
+            && crate::arm_batch::has_mixed_cores()
+        {
+            return false;
+        }
+        rayon::current_num_threads() > 1
     }
 
     /// Batch video resize using OpenCV

@@ -133,6 +133,42 @@ with five calls per batch size in each round. Its CI guard allows up to twice
 the per-image cost as batches grow; it does not require a parallel speedup on
 shared runners or across CPU cache sizes.
 
+## Linux ARM64 batch scheduling on NVIDIA GB10
+
+The GB10 host exposed ten Cortex-A725 and ten Cortex-X925 cores. Linux
+reported CPU capacities of 718–731 and 997–1024 respectively. A short
+batch sometimes took longer to distribute across both clusters than to
+process on the calling thread.
+
+When the lowest available capacity is at most 75% of the highest, the
+calling thread handles linear resizes with up to 262,144 output pixels
+and contiguous NEON luminance batches with up to 8,388,608 input pixels.
+These cutoffs apply to the whole batch. The library reads the caller's
+CPU affinity without changing it. With a single cluster or no usable
+capacity data, the usual scheduling thresholds apply.
+
+The table shows median µs per call over six fresh processes per build,
+alternating the order of the two builds. Each process warmed up six times
+and measured 13 rounds of 40 calls, or 10 calls for the 16-image case.
+Both versions used Rust 1.89 release builds with SIMD and dynamically
+linked OpenCV 4.11 on Ubuntu 24.04, CPython 3.12.3 and NumPy 2.5.5.
+All 20 CPUs were available, with a container quota of 19.2 CPUs.
+
+| Continuous workload | v0.5.2 | Revised scheduling |
+|---|---:|---:|
+| Four mixed images → 224² | 837 | 432 |
+| Resize then luminance | 918 | 443 |
+| Sixteen 512² images → 224² | 1038 | 999 |
+
+The large-image luminance scaling check exceeded its timing limit in
+14 of 36 baseline trials and 0 of 36 revised trials. With the process
+restricted to the ten faster cores, the counts were 0 and 1 respectively.
+The output checks passed in all trials.
+
+Timing after a 5 ms pause varied. Four-image resize took 1338 → 1495 µs
+in separate processes and 2005 → 648 µs in an interleaved test. The
+continuous results are more consistent than the latency after a pause.
+
 ## CPU tuning on Xeon, Ryzen and M3 Max, 2026-12-24
 
 Each cell gives the **baseline → tuned median in µs** per Python call,
